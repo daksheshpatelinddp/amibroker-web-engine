@@ -191,7 +191,6 @@ DLF,Realty,Realty
 DMART,Consumer Services,Consumer Services
 DOMS,Fast Moving Consumer Goods,Fast Moving Consumer Goods
 DRREDDY,Healthcare,Pharma
-DUMMYHEG,Capital Goods,Capital Goods
 DUMMYINXGN,Construction,Construction
 DYNAMATECH,Capital Goods,Capital Goods
 E2E,Information Technology,Information Technology
@@ -285,6 +284,7 @@ HDFCAMC,Financial Services,Financial Services
 HDFCBANK,Financial Services,Private Bank
 HDFCLIFE,Financial Services,Financial Services
 HEGAM,Capital Goods,Capital Goods
+HEGRAPHITE,Capital Goods,Capital Goods
 HERITGFOOD,Fast Moving Consumer Goods,Fast Moving Consumer Goods
 HEROMOTOCO,Automobile and Auto Components,Auto
 HEXT,Information Technology,Information Technology
