@@ -300,5 +300,16 @@ console.log('static variables across runs');
   const r2 = run('x = Nz(StaticVarGet("XRUN")); Buy = x == 0;'); ok(r2.buy && r2.buy[0] === 1, 'StaticVarRemove clears it');
 }
 
+// ---------------------------------------------------------------- chains of operators are fused into one loop: same values as one operator at a time
+console.log('fused operator chains');
+{
+  const r = run(`x = Close; y = Open; z = IIf(BarIndex() % 3 == 0, Null, 0);
+    s1 = x > y; s2 = x > 100; s3 = x < 400; s4 = s1 AND s2; s5 = s4 AND s3; s6 = x / z; s7 = s5 + 2 * s6; s8 = (s1 OR s2) == (s3 != s1);
+    f7 = (x > y AND x > 100 AND x < 400) + 2 * (x / z); f8 = ((x > y) OR (x > 100)) == ((x < 400) != (x > y));
+    ok7 = f7 == s7 OR (IsNull(f7) AND IsNull(s7)); ok8 = f8 == s8; Buy = ok7 AND ok8; Sell = 0;`);
+  ok(r.buy && Array.from(r.buy).every((v) => v === 1), 'fused chains equal the step-by-step result (incl. Null and division by zero)');
+  const q = run('a = 1; b = 2; c = a + b * 3 - 1; d = "x" + "y"; e = Close > 1 AND 2 > 1; Buy = c == 6 AND e; Sell = 0;'); ok(q.buy && q.buy[0] === 1, 'scalar chains still work');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
