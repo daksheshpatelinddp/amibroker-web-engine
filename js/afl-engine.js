@@ -692,7 +692,11 @@ function buildFunctions(E) {
     return k in E.res.options ? E.res.options[k] : (k in OPTION_DEFAULTS ? OPTION_DEFAULTS[k] : NaN);
   };
   F.settradedelays = (a) => { E.res.options.tradedelays = a.map((x) => S(x, 0)); return 0; };
-  F.setpositionsize = (a) => { E.res.options.positionsizeset = { size: S(a[0], 0), type: S(a[1], 2) }; return 0; };
+  F.setpositionsize = (a) => {
+    // SetPositionSize( array, type ): the size is read bar by bar (the entry bar, the scale-in / scale-out bar); the fixed fallback is 0 then
+    if (a[0] && typeof a[0] === 'object') { E.res.options.positionsizeset = { size: 0, type: S(a[1], 2) }; E.res.options.positionsizearr = { arr: a[0], type: S(a[1], 2) }; return 0; }
+    E.res.options.positionsizeset = { size: S(a[0], 0), type: S(a[1], 2) }; return 0;
+  };
   F.applystop = (a) => { E.res.stops.push({ type: S(a[0]), mode: S(a[1]), amount: S(a[2]), exitAtStop: S(a[3], 0), volatile: S(a[4], 0), reentry: S(a[5], 0) }); return 0; };
   F.setchartoptions = (a) => { E.res.options.chartoptions = a.map((x) => (isArr(x) ? 0 : x)); return 0; };
   for (const nm of ['setbarsrequired', 'setformulaname', 'addtocomposite', 'requesttimedrefresh', 'addsummaryrows', 'staticvarset']) F[nm] = () => 0;

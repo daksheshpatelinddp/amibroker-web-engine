@@ -81,8 +81,8 @@ export function rawTrades(bars, sig, opt = DEFAULT_OPTIONS) {
 
   const sigNow = (i) => (pos.dir > 0 ? sg(sig.sell, i - dS) : sg(sig.cover, i - dC));
   // AmiBroker: a position whose own exit signal is also true on the bar it leaves is closed as a regular signal exit (processed before the entries), whichever stop fired
-  const close = (i, p, why) => { if (opt.activateStopsImmediately && why !== 'signal' && why !== 'reverse' && why !== 'open' && sigNow(i)) why = 'signal'; sigExitBar = i; sigExitDir = pos.dir; trades.push({ dir: pos.dir, ei: pos.ei, xi: i, ep: pos.ep, xp: p, reason: why, hi: pos.hi, lo: pos.lo, sigBar: pos.sigBar, adds: pos.adds }); pos = null; };
-  const open = (dir, i, p) => { const sb = i - (dir > 0 ? dB : dSh); pos = { dir, ei: i, ep: p, hi: Math.max(bars.h[i], p), lo: Math.min(bars.l[i], p), sigBar: Math.max(0, sb), adds: [] }; };
+  const close = (i, p, why) => { if (opt.activateStopsImmediately && why !== 'signal' && why !== 'reverse' && why !== 'open' && sigNow(i)) why = 'signal'; sigExitBar = i; sigExitDir = pos.dir; trades.push({ dir: pos.dir, ei: pos.ei, xi: i, ep: pos.ep, xp: p, reason: why, hi: pos.hi, lo: pos.lo, sigBar: pos.sigBar, adds: pos.adds, outs: pos.outs }); pos = null; };
+  const open = (dir, i, p) => { const sb = i - (dir > 0 ? dB : dSh); pos = { dir, ei: i, ep: p, hi: Math.max(bars.h[i], p), lo: Math.min(bars.l[i], p), sigBar: Math.max(0, sb), adds: [], outs: [] }; };
   const runStops = (i) => {
     const dir = pos.dir;
       // AmiBroker: N-bar stop has the lowest priority, unless ExitAtStop = 1 (formula) or "Has priority" (settings) puts it first
@@ -150,7 +150,10 @@ export function rawTrades(bars, sig, opt = DEFAULT_OPTIONS) {
     if (pos && !blocked) {
       const exitSig = pos.dir > 0 ? sg(sig.sell, i - dS) : sg(sig.cover, i - dC);
       const revSig = opt.reverseEntrySignalForce && (pos.dir > 0 ? (shortOK && sg(sig.short, i - dSh)) : (longOK && sg(sig.buy, i - dB)));
-      if (exitSig) { close(i, exitPx(pos.dir, i), 'signal'); }
+      // sigScaleOut with a size in shares / % of position: only part of the position leaves (the portfolio works out how many shares); the trade stays open
+      const exitVal = exitSig && sig.scaleOutPartial ? at(pos.dir > 0 ? sig.sell : sig.cover, pos.dir > 0 ? i - dS : i - dC, 0) : 0;
+      if (exitSig && exitVal === SIG_SCALE_OUT) { if (i > pos.ei) pos.outs.push({ i, price: exitPx(pos.dir, i) }); }
+      else if (exitSig) { close(i, exitPx(pos.dir, i), 'signal'); }
       else if (revSig) close(i, exitPx(pos.dir, i), 'reverse');
     }
     // ---- built-in stops (active from the bar after entry unless ActivateStopsImmediately)
@@ -173,7 +176,7 @@ export function rawTrades(bars, sig, opt = DEFAULT_OPTIONS) {
       }
     }
   }
-  if (pos) trades.push({ dir: pos.dir, ei: pos.ei, xi: n - 1, ep: pos.ep, xp: bars.c[n - 1], reason: 'open', open: true, hi: pos.hi, lo: pos.lo, sigBar: pos.sigBar, adds: pos.adds });
+  if (pos) trades.push({ dir: pos.dir, ei: pos.ei, xi: n - 1, ep: pos.ep, xp: bars.c[n - 1], reason: 'open', open: true, hi: pos.hi, lo: pos.lo, sigBar: pos.sigBar, adds: pos.adds, outs: pos.outs });
   return trades;
 }
 
@@ -246,6 +249,8 @@ export function portfolio(universe, opt = DEFAULT_OPTIONS) {
   const attempted = new Set();   // trades whose entry was tried and refused (funds): a later scale-in signal does not revive them
   const addsByDate = new Map();   // scale-ins (Buy = sigScaleIn): executed on the position's bar, sized like an entry, funded from cash, otherwise ignored (AmiBroker 'Ignored Scale-In ... insufficient funds')
   universe.forEach((u, ui) => { for (const tr of u.trades) for (const a of (tr.adds || [])) { const d = u.bars.t[a.i]; if (!addsByDate.has(d)) addsByDate.set(d, []); addsByDate.get(d).push({ ui, tr, a }); } });
+  const outsByDate = new Map();   // scale-outs (Sell / Cover = sigScaleOut with a size in shares or % of position): part of the position is sold, the rest stays open
+  universe.forEach((u, ui) => { for (const tr of u.trades) for (const o of (tr.outs || [])) { const d = u.bars.t[o.i]; if (!outsByDate.has(d)) outsByDate.set(d, []); outsByDate.get(d).push({ ui, tr, o }); } });
   const lastPx = (p, d) => { const i = idxMap[p.ui].get(d); if (i !== undefined) p.last = universe[p.ui].bars.c[i]; return p.last; };
   const valueOf = (p, price) => (fut ? p.margin * p.sh + p.dir * p.sh * p.pv * (price - p.ep) : p.dir * p.sh * price);
   const notional = (p, price) => (fut ? p.margin * p.sh : p.sh * price);
@@ -291,6 +296,19 @@ export function portfolio(universe, opt = DEFAULT_OPTIONS) {
       cash -= p.dir * n * price + c; events.push(`Scale-in ${u.symbol} @ ${price.toFixed(2)} x ${n}`);
     };
     // AmiBroker walks the open positions in the order they were opened; each one is either exited (cash freed at once) or scaled in, so a scale-in can use the cash of an exit that came earlier in that order (T11 6/8/2001: BIRLACORPN's exit funded COROMANDEL's scale-in, which left SCHAEFFLER unfunded)
+    // scale-outs: shares to sell = the size of the formula on that bar (spsShares) or a % of the shares still held (spsPercentOfPosition); never more than the position
+    const scaleOut = (p, out) => {
+      const u = universe[p.ui], price = out.price;
+      const sz = at(u.size, out.i, NaN), ps = opt.positionSize || { size: 100, type: 2 }, ty = Number.isFinite(sz) && sz !== 0 ? (u.sizeType || ps.type) : ps.type, val = Number.isFinite(sz) && sz !== 0 ? sz : ps.size;
+      let n = ty === 4 ? Math.floor(val) : ty === 3 ? Math.floor(p.sh * val / 100) : p.sh;
+      if (!(n >= 1)) return;
+      if (n >= p.sh) { p.tr.xi = out.i; p.tr.xp = price; exitPos(p, open.indexOf(p)); return; }
+      const frac = n / p.sh, c = commissionFor(opt, notional({ ...p, sh: n }, price), n), q = { ...p, sh: n, entryCommission: (p.entryCommission || 0) * frac, tr: { ...p.tr, reason: 'scale-out', open: false } };
+      cash += valueOf({ ...p, sh: n }, price) - c;
+      done.push(finish(q, universe, price, out.i, c)); events.push(`Scale-out ${u.symbol} @ ${price.toFixed(2)} x ${n}`);
+      p.entryCommission = (p.entryCommission || 0) - q.entryCommission; p.sh -= n;
+    };
+    for (const so of (outsByDate.get(d) || [])) { const p = open.find((q) => q.tr === so.tr); if (p) scaleOut(p, so.o); }
     const addMap = new Map((addsByDate.get(d) || []).map((ad) => [ad.tr, ad]));
     for (const p of open.slice()) {
       const xd = universe[p.ui].bars.t[p.tr.xi];
@@ -317,7 +335,8 @@ export function portfolio(universe, opt = DEFAULT_OPTIONS) {
       let margin = 0; if (fut) { const md = u.marginDeposit || 0; margin = md > 0 ? md : md < 0 ? -md / 100 * tr.ep * pv : tr.ep * pv; }
       let value, shares = 0;
       const sz = at(u.size, tr.ei, NaN);   /* AmiBroker reads PositionSize on the bar the trade is executed (entry bar); the score is read on the signal bar */
-      if (Number.isFinite(sz) && sz !== 0) value = sz > 0 ? sz : -sz / 100 * sizeEq;
+      if (Number.isFinite(sz) && sz > 0 && u.sizeType === 4) { shares = Math.floor(sz); value = shares * tr.ep; }   // SetPositionSize( array, spsShares ): the array holds the shares of the entry bar
+      else if (Number.isFinite(sz) && sz !== 0) value = sz > 0 ? sz : -sz / 100 * sizeEq;
       else {
         const ps = opt.positionSize || { size: 100, type: 2 };
         value = ps.type === 1 ? ps.size : ps.type === 2 || ps.type === 3 ? ps.size / 100 * sizeEq : NaN;

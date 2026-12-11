@@ -309,8 +309,11 @@ function buildUniverseEntry(sym, b, res, opt, a, z) {
   const stops = (res.stops || []).map((s) => ({ ...s, amountArr: s.amountArr ? sliceArr(s.amountArr, a, z) : null }));
   const sig = { buy: cl(res.buy), sell: cl(res.sell), short: cl(res.short), cover: cl(res.cover),
     buyPrice: sl(v('buyprice')), sellPrice: sl(v('sellprice')), shortPrice: sl(v('shortprice')), coverPrice: sl(v('coverprice')), stops };
+  const psa = res.options && res.options.positionsizearr;   // SetPositionSize( array, type ): per-bar size of the formula
+  sig.sizeType = psa ? psa.type : (res.options && res.options.positionsizeset ? res.options.positionsizeset.type : 0);
+  sig.scaleOutPartial = sig.sizeType === 3 || sig.sizeType === 4;   // a sigScaleOut sells part of the position only when the size is in shares or % of position
   const tickSym = varScalar(res, 'ticksize'), o2 = tickSym !== undefined ? { ...opt, tickSize: tickSym } : opt;
-  const u = { symbol: sym, bars, score: sl(v('positionscore')), size: sl(v('positionsize')), buyPrice: sig.buyPrice, sellPrice: sig.sellPrice,
+  const u = { symbol: sym, bars, score: sl(v('positionscore')), size: psa ? sl(psa.arr) : sl(v('positionsize')), sizeType: psa ? psa.type : 0, buyPrice: sig.buyPrice, sellPrice: sig.sellPrice,
     pointValue: varScalar(res, 'pointvalue') || 1, marginDeposit: varScalar(res, 'margindeposit') || 0, roundLot: varScalar(res, 'roundlotsize') };
   u.trades = opt.mode !== 1 ? rawTrades(bars, sig, o2) : [];
   return u;

@@ -11,6 +11,10 @@ import { makeTimeMap, studyArray } from './drawing-math.js';
 
 const BASE_FIELDS = ['Open', 'High', 'Low', 'Close', 'Volume', 'Open Interest', 'Average'];
 
+/** StaticVarSet / StaticVarGet storage shared by every run of a formula in this page (AmiBroker keeps it until it is closed or StaticVarRemove). */
+const STATIC_VARS = new Map();
+export const clearStaticVars = () => STATIC_VARS.clear();
+
 export function addExtras(F, E, H) {
   const { A, S, STYLE, truthy, strFormat, toStr } = H;
   const n = () => E.n;
@@ -91,7 +95,7 @@ export function addExtras(F, E, H) {
   };
   F.printf = (a) => { E.res.text += strFormat(String(a[0]), a.slice(1)); return 0; };
   F.enabletextoutput = () => 0;
-  const dyn = new Map(), stat = new Map();
+  const dyn = new Map(), stat = STATIC_VARS;   // static variables live on (like in AmiBroker) from one symbol's run to the next, so a formula can prepare data for all symbols once
   F.varset = (a) => { dyn.set(String(a[0]).toLowerCase(), a[1]); return a[1]; };
   F.varget = (a) => { const k = String(a[0]).toLowerCase(); return dyn.has(k) ? dyn.get(k) : NaN; };
   F.staticvarset = (a) => { stat.set(String(a[0]), a[1]); return 0; };
