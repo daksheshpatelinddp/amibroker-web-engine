@@ -302,19 +302,43 @@ const NUM = {
 // Hot operators get their own loops (one function per operator and operand shape) so the engine can inline them instead of calling NUM[op] for every element.
 // The expressions are the same as in NUM above.
 const FAST_EXPR = {
-  '+': 'x + y', '-': 'x - y', '*': 'x * y',
+  '+': 'x + y', '-': 'x - y', '*': 'x * y', '/': 'fin(x / y)',
   '<': '(x !== x || y !== y ? NaN : fr(x) < fr(y) ? 1 : 0)', '>': '(x !== x || y !== y ? NaN : fr(x) > fr(y) ? 1 : 0)',
   '<=': '(x !== x || y !== y ? NaN : fr(x) <= fr(y) ? 1 : 0)', '>=': '(x !== x || y !== y ? NaN : fr(x) >= fr(y) ? 1 : 0)',
   '==': '(fr(x) === fr(y) ? 1 : 0)', '!=': '(fr(x) !== fr(y) && !(x !== x && y !== y) ? 1 : 0)',
   and: '((x !== 0 && x === x) && (y !== 0 && y === y) ? 1 : 0)', or: '((x !== 0 && x === x) || (y !== 0 && y === y) ? 1 : 0)',
 };
+const FIN = (v) => (v - v === 0 ? v : NaN);   // a division by zero / overflow gives Null (NaN), like NUM['/']
 const FAST = {};
 for (const [op, ex] of Object.entries(FAST_EXPR)) {
   FAST[op] = [
-    new Function('fr', 'a', 'b', 'n', 'out', `for (let i = 0; i < n; i++) { const x = a[i], y = b[i]; out[i] = ${ex}; }`),
-    new Function('fr', 'a', 'y', 'n', 'out', `for (let i = 0; i < n; i++) { const x = a[i]; out[i] = ${ex}; }`),
-    new Function('fr', 'x', 'b', 'n', 'out', `for (let i = 0; i < n; i++) { const y = b[i]; out[i] = ${ex}; }`),
-  ].map((f) => f.bind(null, Math.fround));
+    new Function('fr', 'fin', 'a', 'b', 'n', 'out', `for (let i = 0; i < n; i++) { const x = a[i], y = b[i]; out[i] = ${ex}; }`),
+    new Function('fr', 'fin', 'a', 'y', 'n', 'out', `for (let i = 0; i < n; i++) { const x = a[i]; out[i] = ${ex}; }`),
+    new Function('fr', 'fin', 'x', 'b', 'n', 'out', `for (let i = 0; i < n; i++) { const y = b[i]; out[i] = ${ex}; }`),
+  ].map((f) => f.bind(null, Math.fround, FIN));
+}
+
+// Fusion: a chain of element-wise operators (ot > me AND ot > 0 AND ot < MaxPct) is compiled into ONE loop over the bars instead of one loop and one temporary array per operator.
+const FUSE_OPS = new Set(Object.keys(FAST_EXPR));
+function fuseAnalyse(e) {
+  const leaves = []; let ops = 0;
+  const walk = (n) => {
+    if (n.type === 'bin' && FUSE_OPS.has(n.op)) { ops++; const l = walk(n.l), r = walk(n.r); return { op: n.op, l, r, line: n.line }; }
+    leaves.push(n); return { leaf: leaves.length - 1 };
+  };
+  const tree = walk(e);
+  return ops >= 2 && leaves.length <= 30 ? { tree, leaves, fns: new Map() } : null;
+}
+function fuseCompile(tree, mask) {
+  const decl = [], load = [], lines = []; let tmp = 0;
+  const gen = (t) => {
+    if (t.leaf !== undefined) { const i = t.leaf; if ((mask >> i) & 1) { decl.push(`const a${i} = vals[${i}];`); load.push(`const x${i} = a${i}[i];`); return `x${i}`; } decl.push(`const s${i} = vals[${i}];`); return `s${i}`; }
+    const l = gen(t.l), r = gen(t.r), name = `t${tmp++}`;
+    lines.push(`const ${name} = ${FAST_EXPR[t.op].replace(/\bx\b/g, l).replace(/\by\b/g, r)};`);
+    return name;
+  };
+  const res = gen(tree);
+  return new Function('fr', 'fin', 'vals', 'n', `const out = new Float64Array(n); ${decl.join(' ')} for (let i = 0; i < n; i++) { ${load.join(' ')} ${lines.join(' ')} out[i] = ${res}; } return out;`);
 }
 const fmtNum = (x, decimals) => (Number.isNaN(x) ? '-' : Number(x).toFixed(Math.max(0, Math.min(8, decimals))));
 const decimalsOf = (fmt) => { const f = Number(fmt); return Number.isFinite(f) ? Math.round((f % 1) * 10 + 1e-9) : 2; };
@@ -421,6 +445,20 @@ class Interp {
     return truthy(v);
   }
 
+  /** a fused chain of operators (see fuseAnalyse): the operands are evaluated in the usual order, then ONE loop gives the result. Text operands / all-scalar chains take the plain path. */
+  evalFused(e) {
+    const fz = e.fz, vals = fz.leaves.map((l) => this.ev(l));
+    let n = -1, mask = 0, plain = false;
+    for (let k = 0; k < vals.length; k++) {
+      const v = vals[k];
+      if (typeof v === 'string') plain = true;
+      else if (isArr(v)) { mask |= 1 << k; if (n < 0) n = v.length; else if (v.length !== n) this.badLength(n, v.length); }
+    }
+    if (plain || n < 0) { const fold = (t) => (t.leaf !== undefined ? vals[t.leaf] : this.binary(t.op, fold(t.l), fold(t.r), t.line)); return fold(fz.tree); }
+    let fn = fz.fns.get(mask); if (!fn) { fn = fuseCompile(fz.tree, mask); fz.fns.set(mask, fn); }
+    return fn(Math.fround, FIN, vals, n);
+  }
+
   binary(op, a, b, line) {
     if (typeof a === 'string' || typeof b === 'string') {
       if (op === '+') return toStr(a) + toStr(b);
@@ -494,6 +532,8 @@ class Interp {
         return isArr(v) ? v.map((x) => (truthy(x) ? 0 : 1)) : (truthy(v) ? 0 : 1);
       }
       case 'bin': {
+        if (e.fz === undefined) e.fz = fuseAnalyse(e);
+        if (e.fz) return this.evalFused(e);
         // AND / OR are element-wise (not short-circuit), like in AmiBroker
         return this.binary(e.op, this.ev(e.l), this.ev(e.r), e.line);
       }

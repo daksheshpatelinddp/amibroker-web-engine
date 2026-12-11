@@ -342,10 +342,15 @@ function buildUniverseEntry(sym, b, res, opt, a, z) {
 export async function runAll({ code, symbols, session, params, optValues, action = 5, onProgress, cancel, errors = [] }) {
   const runs = [];
   session.report = onProgress;
-  if (session.prefetch && /\bForeign\s*\(/i.test(code)) await session.prefetch(symbols, cancel);
-  await eachSymbol(symbols, onProgress, cancel, async (sym, i) => {
+  const cross = /\bForeign\s*\(/i.test(code);
+  if (session.prefetch && cross) await session.prefetch(symbols, cancel);
+  // a formula that reads other symbols prepares them all while the FIRST symbol runs: say so, the page does not repaint during that step
+  const prog = onProgress && cross && symbols.length > 1 ? (i, n, m) => onProgress(i, n, i === 0 && m ? `${m} - preparing all symbols, this can take a minute or two (the page may not respond)` : m) : onProgress;
+  const tFirst = Date.now();
+  await eachSymbol(symbols, prog, cancel, async (sym, i) => {
     const b = await session.get(sym); if (!b) return;
     const res = await session.runOn(sym, b, code, { action, stockNum: i, rangeFrom: 0, rangeTo: b.t.length - 1, params, optValues });
+    if (i === 0 && cross && typeof console !== 'undefined') console.info(`[analysis] first symbol (all symbols prepared) took ${((Date.now() - tFirst) / 1000).toFixed(1)} s`);
     if (res.errors.length) { errors.push(`${sym}: ${res.errors[0]}`); return; }
     if (excluded(res, b.t.length - 1)) return;
     runs.push({ sym, b, res });
