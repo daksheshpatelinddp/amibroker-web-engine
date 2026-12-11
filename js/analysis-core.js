@@ -128,7 +128,7 @@ export function padToReference(b, ref) {
   return out;
 }
 export function makeSession(loadBars, interval = 'D', padRef = () => '') {
-  const cache = new Map(), foreign = {};
+  const cache = new Map(), foreign = {}, session = { report: null };
   let refBars; const refSym = padRef ? String(padRef() || '').trim() : '';
   const getRef = async () => { if (!refSym) return null; if (refBars === undefined) { try { const r = await loadBars(refSym, interval); refBars = r && r.t && r.t.length ? r : null; } catch (e) { refBars = null; } } return refBars; };
   const get = async (sym) => {
@@ -145,16 +145,29 @@ export function makeSession(loadBars, interval = 'D', padRef = () => '') {
   const runOn = async (sym, bars, code, opts) => {
     let res = aflEngine.run(code, bars, { interval, ...opts, symbol: sym, foreign });
     for (let tries = 0; tries < 2 && res.needSymbols && res.needSymbols.length; tries++) {
-      let any = false;
-      for (const need of res.needSymbols) if (!foreign[need]) { const fb = await get(need); if (fb) { foreign[need] = fb; any = true; } }
-      if (!any) break;
+      const missing = res.needSymbols.filter((x) => !foreign[x]);
+      await loadMany(missing);
+      if (!missing.some((x) => foreign[x])) break;
       res = aflEngine.run(code, bars, { interval, ...opts, symbol: sym, foreign });
     }
     return res;
   };
   // a formula that reads other symbols (Foreign) gets the whole universe up front: no throw-away first run just to find out which symbols it asks for
-  const prefetch = async (syms, cancel) => { for (const s of syms) { if (cancel && cancel.stop) return; if (!foreign[s]) { const fb = await get(s); if (fb) foreign[s] = fb; } } };
-  return { get, runOn, cache, foreign, prefetch };
+  // loads many symbols at once (a few at a time: intraday bars come from the intraday server / Yahoo, one request per symbol) and reports "Loading data" to the progress bar
+  const loadMany = async (syms, cancel, conc = 4) => {
+    const todo = syms.filter((x) => !foreign[x]); let next = 0, done = 0;
+    const worker = async () => {
+      while (next < todo.length && !(cancel && cancel.stop)) {
+        const sym = todo[next++]; const fb = await get(sym); if (fb) foreign[sym] = fb;
+        done++; if (session.report && todo.length > 1) session.report(done, todo.length, 'Loading data ' + sym);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(conc, todo.length) }, worker));
+    return todo.length;
+  };
+  const prefetch = (syms, cancel) => loadMany(syms, cancel);
+  Object.assign(session, { get, runOn, cache, foreign, prefetch, loadMany });
+  return session;
 }
 
 // Gives the page a moment to paint / react. A message is not slowed down in a background tab (a timer is: Chrome lets it run about once a minute),
@@ -180,6 +193,7 @@ const excluded = (res, z) => { const e = res.vars && res.vars.exclude; return e 
 // ------------------------------------------------------------------ Scan
 export async function scan({ code, symbols, session, range, from, to, lastBars = 1, params, onProgress, cancel }) {
   const rows = [], errors = [];
+  session.report = onProgress;
   if (session.prefetch && /\bForeign\s*\(/i.test(code)) await session.prefetch(symbols, cancel);
   await eachSymbol(symbols, onProgress, cancel, async (sym, i) => {
     const b = await session.get(sym); if (!b) return;
@@ -236,6 +250,7 @@ export async function explore(args) { return exploreFinish(await exploreCollect(
  *  of the symbols; exploreFinish() then joins the shares. */
 export async function exploreCollect({ code, symbols, session, range, from, to, params, maxRows = 1000000, onProgress, cancel }) {
   const rows = [], errors = [], xy = {}, colNames = []; let meta = null, noDefault = false, sortCols = [], summary = null;
+  session.report = onProgress;
   if (session.prefetch && /\bForeign\s*\(/i.test(code)) await session.prefetch(symbols, cancel);
   await eachSymbol(symbols, onProgress, cancel, async (sym, i) => {
     const b = await session.get(sym); if (!b) return;
@@ -326,6 +341,7 @@ function buildUniverseEntry(sym, b, res, opt, a, z) {
 /** Runs the formula on every symbol (full history). Result entries are reused by optimization and walk-forward. */
 export async function runAll({ code, symbols, session, params, optValues, action = 5, onProgress, cancel, errors = [] }) {
   const runs = [];
+  session.report = onProgress;
   if (session.prefetch && /\bForeign\s*\(/i.test(code)) await session.prefetch(symbols, cancel);
   await eachSymbol(symbols, onProgress, cancel, async (sym, i) => {
     const b = await session.get(sym); if (!b) return;

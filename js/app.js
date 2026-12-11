@@ -370,7 +370,7 @@ class Application {
     /** Bars (as arrays) for any symbol: pseudo symbols (~~~EQUITY, breadth), the in-memory cache, or the database. Used by scans, backtests and Foreign(). */
     async loadBarsFor(symbol, interval) {
         if (isIntraday(interval) && !pseudoStore.get(symbol)) {      // intraday: from the intraday server, never from the daily database
-            const rows = await fetchFrame(symbol, frameMinutes(interval), loadConfig());
+            const rows = await fetchFrame(symbol, frameMinutes(interval), loadConfig(), { maxAge: 600000 });   // analyses reuse the bars downloaded in the last 10 minutes
             return rows.length ? barsToArrays(rows) : null;
         }
         const ps = pseudoStore.get(symbol);

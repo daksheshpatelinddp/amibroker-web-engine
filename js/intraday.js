@@ -129,22 +129,69 @@ export function saveConfig(cfg, storage = (typeof localStorage !== 'undefined' ?
 // ------------------------------------------------------------------ fetching
 const memo = new Map();
 
-/** Rows of an N minute frame for a symbol. cfg.url is the intraday server. Results are kept for 30 s so redraws are free. */
-export async function fetchFrame(symbol, minutes, cfg = loadConfig(), { fetchImpl = (typeof fetch !== 'undefined' ? fetch : null), force = false } = {}) {
-  if (!cfg.url) throw new Error('Intraday server address is not set. Open Tools > Intraday data and enter it (for example http://localhost:8787).');
-  const src = sourceFor(minutes), key = `${cfg.url}|${symbol}|${src}|${cfg.range || ''}`, hit = memo.get(key);
+// ---- the browser keeps the intraday bars it has downloaded (IndexedDB), like the end-of-day data: a symbol's bars are downloaded again only when the market
+// could have produced new ones, and every download is MERGED into what is stored, so the history grows past what Yahoo offers at a time (1 min ~7 days, 5-30 min ~60 days).
+const DB_NAME = 'abw_intraday', DB_STORE = 'bars', KEEP = { 1: 20000, 5: 30000, 15: 30000, 30: 30000, 60: 30000 };   // bars kept per symbol and source (about 53 days of 1 min, 400 days of 5 min)
+const DELAY_MIN = 20;   // Yahoo is ~15 min late: bars of a session are complete 20 min after the close
+let dbPromise = null;
+const openDb = () => dbPromise || (dbPromise = new Promise((res) => {
+  if (typeof indexedDB === 'undefined') return res(null);
+  try { const rq = indexedDB.open(DB_NAME, 1); rq.onupgradeneeded = () => rq.result.createObjectStore(DB_STORE); rq.onsuccess = () => res(rq.result); rq.onerror = () => res(null); } catch (e) { res(null); }
+}));
+const idbRun = async (mode, fn) => { const db = await openDb(); if (!db) return null; return new Promise((res) => { try { const r = fn(db.transaction(DB_STORE, mode).objectStore(DB_STORE)); r.onsuccess = () => res(r.result === undefined ? null : r.result); r.onerror = () => res(null); } catch (e) { res(null); } }); };
+export const defaultStore = { get: (k) => idbRun('readonly', (o) => o.get(k)), put: (k, v) => idbRun('readwrite', (o) => o.put(v, k)), clear: () => idbRun('readwrite', (o) => o.clear()) };
+let store = defaultStore;
+export const setIntradayStore = (s) => { store = s || defaultStore; };   // tests / other hosts
+
+/** epoch ms of the end of the latest trading session (weekday, 15:30 IST + the data delay) that is over at nowMs. Exchange holidays are not known: such a day is only one extra download. */
+export function lastSessionEnd(nowMs) {
+  let day = Math.floor((nowMs / 1000 + IST_SECONDS) / 86400);
+  for (let k = 0; k < 8; k++, day--) {
+    const wd = new Date(day * 86400000).getUTCDay();
+    if (wd === 0 || wd === 6) continue;
+    const end = (day * 86400 + (15 * 60 + 30 + DELAY_MIN) * 60 - IST_SECONDS) * 1000;
+    if (end <= nowMs) return end;
+  }
+  return 0;
+}
+/** a session is on (or its last bars are still on their way): weekday, 09:15 to 15:30 IST + the data delay */
+export function inSession(nowMs) { const p = istParts(nowMs / 1000), wd = new Date(p.dayNo * 86400000).getUTCDay(); return wd !== 0 && wd !== 6 && p.minute >= SESSION_START && p.minute < 15 * 60 + 30 + DELAY_MIN; }
+const pack = (bars, at) => { const n = bars.length, r = { at, t: new Float64Array(n), o: new Float32Array(n), h: new Float32Array(n), l: new Float32Array(n), c: new Float32Array(n), v: new Float64Array(n) };
+  bars.forEach((b, i) => { r.t[i] = b.t; r.o[i] = b.o; r.h[i] = b.h; r.l[i] = b.l; r.c[i] = b.c; r.v[i] = b.v || 0; }); return r; };
+const unpack = (r) => Array.from(r.t, (t, i) => ({ t, o: r.o[i], h: r.h[i], l: r.l[i], c: r.c[i], v: r.v[i] }));
+/** stored bars + new bars: the same timestamp is replaced by the new bar, older history stays; capped to the newest `keep` bars. */
+export function mergeBars(old, fresh, keep) {
+  const m = new Map(); for (const b of old || []) m.set(b.t, b); for (const b of fresh || []) if (b && b.c > 0) m.set(b.t, b);
+  const all = [...m.values()].sort((a, b) => a.t - b.t); return all.length > keep ? all.slice(all.length - keep) : all;
+}
+
+/** Rows of an N minute frame for a symbol. cfg.url is the intraday server. Bars come from the browser's store when no new bar can exist (after the session) or when they are younger than
+ *  maxAge ms; otherwise they are downloaded and merged into the store. If the server cannot be reached the stored bars are used. */
+export async function fetchFrame(symbol, minutes, cfg = loadConfig(), { fetchImpl = (typeof fetch !== 'undefined' ? fetch : null), force = false, maxAge = 30000, now = Date.now() } = {}) {
+  const src = sourceFor(minutes), skey = `${symbol}|${src}`, key = `${cfg.url}|${symbol}|${src}|${cfg.range || ''}`, hit = memo.get(key);
   let bars;
-  if (hit && !force && Date.now() - hit.at < 30000) bars = hit.bars;
+  if (hit && !force && now - hit.at < maxAge) bars = hit.bars;
   else {
-    const q = `symbol=${encodeURIComponent(symbol)}&interval=${src}m` + (cfg.range ? `&range=${encodeURIComponent(cfg.range)}` : '');
-    let r;
-    try { r = await fetchImpl(`${cfg.url}/api/intraday?${q}`); } catch (e) { throw new Error(`Cannot reach the intraday server (${cfg.url}). Is it running? ${e.message || e}`); }
-    let j = null; try { j = await r.json(); } catch (e) { /* not json */ }
-    if (!r.ok) throw new Error((j && j.error) || `Intraday server answered ${r.status}`);
-    bars = (j && j.bars) || [];
-    memo.set(key, { at: Date.now(), bars }); if (memo.size > 60) memo.delete(memo.keys().next().value);
+    let rec = null; try { rec = await store.get(skey); } catch (e) { rec = null; }
+    if (rec && !force && (now - rec.at < maxAge || (!inSession(now) && rec.at >= lastSessionEnd(now)))) bars = unpack(rec);
+    else {
+      if (!cfg.url) throw new Error('Intraday server address is not set. Open Tools > Intraday data and enter it (for example http://localhost:8787).');
+      const q = `symbol=${encodeURIComponent(symbol)}&interval=${src}m` + (cfg.range ? `&range=${encodeURIComponent(cfg.range)}` : '');
+      try {
+        let r;
+        try { r = await fetchImpl(`${cfg.url}/api/intraday?${q}`); } catch (e) { throw new Error(`Cannot reach the intraday server (${cfg.url}). Is it running? ${e.message || e}`); }
+        let j = null; try { j = await r.json(); } catch (e) { /* not json */ }
+        if (!r.ok) throw new Error((j && j.error) || `Intraday server answered ${r.status}`);
+        const got = (j && j.bars) || [];
+        bars = mergeBars(rec ? unpack(rec) : [], got, KEEP[src] || 30000);
+        if (got.length) { try { await store.put(skey, pack(bars, now)); } catch (e) { /* storing is a bonus */ } }
+      } catch (e) { if (rec && rec.t && rec.t.length) bars = unpack(rec); else throw e; }   // offline / server asleep: the bars stored earlier
+    }
+    memo.set(key, { at: now, bars }); if (memo.size > 600) memo.delete(memo.keys().next().value);
   }
   return buildFrame(bars, minutes, symbol);
 }
 
 export function clearIntradayCache() { memo.clear(); }
+/** forgets the bars stored in the browser as well */
+export async function clearIntradayStore() { memo.clear(); try { await store.clear(); } catch (e) { /* nothing stored */ } }
