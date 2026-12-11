@@ -291,5 +291,14 @@ console.log('formula store');
   ok(st2.importJSON(json) === st.user.length, 'export/import round trip');
 }
 
+// ---------------------------------------------------------------- static variables live on from one run (symbol) to the next, like in AmiBroker
+console.log('static variables across runs');
+{
+  run('StaticVarSet("XRUN", 42);');
+  const r = run('x = StaticVarGet("XRUN"); Buy = x == 42;'); ok(r.buy && r.buy[0] === 1, 'StaticVarGet sees the value set by an earlier run');
+  run('StaticVarRemove("XRUN");');
+  const r2 = run('x = Nz(StaticVarGet("XRUN")); Buy = x == 0;'); ok(r2.buy && r2.buy[0] === 1, 'StaticVarRemove clears it');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

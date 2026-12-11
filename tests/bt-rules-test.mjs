@@ -81,4 +81,15 @@ for (const v of [0, false, undefined, 1]) {
 { const V = [mkU('M', 10, 50)], pm = { ...base, initialEquity: 100000, positionSize: { size: 100, type: 2 } };
   const full = portfolio(V, pm).trades[0], cap = portfolio(V, { ...pm, maxPosValue: 5000 }).trades[0];
   ok(full.shares === 10000 && cap.shares === 500, 'max position value caps the size: ' + full.shares + ' -> ' + cap.shares); }
+// 6. SetPositionSize( array, spsShares ) + sigScaleOut: the entry bar's array value is the share count; a scale-out sells that many shares, the rest leaves with the normal exit
+{ const n = 8, b = mk(n, () => 100), sh = new Float64Array(n); sh[2] = 40; sh[4] = 15;
+  const sell = new Float64Array(n); sell[4] = 3; sell[6] = 1;
+  const sg = { buy: arr(n, [2]), sell, scaleOutPartial: true, sizeType: 4 };
+  const u = { symbol: 'S', bars: b, trades: rawTrades(b, sg, base), size: sh, sizeType: 4 };
+  const r = portfolio([u], { ...base, initialEquity: 100000, positionSize: { size: 0, type: 4 } });
+  ok(r.trades.length === 2 && r.trades[0].shares === 15 && r.trades[1].shares === 25, 'scale-out splits the position 15 + 25: ' + JSON.stringify(r.trades.map((t) => [t.shares, t.exitDate])));
+  ok(r.trades.every((t) => t.entryDate === '2020-01-03') && r.trades.some((t) => t.exitDate === '2020-01-05') && r.trades.some((t) => t.exitDate === '2020-01-07'), 'scale-out and final exit dates');
+  // without a size in shares / % of position a sigScaleOut stays an ordinary full exit (unchanged behaviour)
+  const u2 = { symbol: 'S', bars: b, trades: rawTrades(b, { buy: arr(n, [2]), sell }, base) };
+  ok(u2.trades.length === 1 && u2.trades[0].xi === 4, 'sigScaleOut without share sizing = ordinary exit'); }
 console.log(`${pass} passed, ${fail} failed`);
