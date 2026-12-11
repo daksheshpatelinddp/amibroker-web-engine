@@ -152,7 +152,9 @@ export function makeSession(loadBars, interval = 'D', padRef = () => '') {
     }
     return res;
   };
-  return { get, runOn, cache, foreign };
+  // a formula that reads other symbols (Foreign) gets the whole universe up front: no throw-away first run just to find out which symbols it asks for
+  const prefetch = async (syms, cancel) => { for (const s of syms) { if (cancel && cancel.stop) return; if (!foreign[s]) { const fb = await get(s); if (fb) foreign[s] = fb; } } };
+  return { get, runOn, cache, foreign, prefetch };
 }
 
 // Gives the page a moment to paint / react. A message is not slowed down in a background tab (a timer is: Chrome lets it run about once a minute),
@@ -178,6 +180,7 @@ const excluded = (res, z) => { const e = res.vars && res.vars.exclude; return e 
 // ------------------------------------------------------------------ Scan
 export async function scan({ code, symbols, session, range, from, to, lastBars = 1, params, onProgress, cancel }) {
   const rows = [], errors = [];
+  if (session.prefetch && /\bForeign\s*\(/i.test(code)) await session.prefetch(symbols, cancel);
   await eachSymbol(symbols, onProgress, cancel, async (sym, i) => {
     const b = await session.get(sym); if (!b) return;
     const [a, z] = rangeOf(b, range, from, to); if (z < a) return;
@@ -233,6 +236,7 @@ export async function explore(args) { return exploreFinish(await exploreCollect(
  *  of the symbols; exploreFinish() then joins the shares. */
 export async function exploreCollect({ code, symbols, session, range, from, to, params, maxRows = 1000000, onProgress, cancel }) {
   const rows = [], errors = [], xy = {}, colNames = []; let meta = null, noDefault = false, sortCols = [], summary = null;
+  if (session.prefetch && /\bForeign\s*\(/i.test(code)) await session.prefetch(symbols, cancel);
   await eachSymbol(symbols, onProgress, cancel, async (sym, i) => {
     const b = await session.get(sym); if (!b) return;
     const [a, z] = rangeOf(b, range, from, to); if (z < a) return;
@@ -322,6 +326,7 @@ function buildUniverseEntry(sym, b, res, opt, a, z) {
 /** Runs the formula on every symbol (full history). Result entries are reused by optimization and walk-forward. */
 export async function runAll({ code, symbols, session, params, optValues, action = 5, onProgress, cancel, errors = [] }) {
   const runs = [];
+  if (session.prefetch && /\bForeign\s*\(/i.test(code)) await session.prefetch(symbols, cancel);
   await eachSymbol(symbols, onProgress, cancel, async (sym, i) => {
     const b = await session.get(sym); if (!b) return;
     const res = await session.runOn(sym, b, code, { action, stockNum: i, rangeFrom: 0, rangeTo: b.t.length - 1, params, optValues });

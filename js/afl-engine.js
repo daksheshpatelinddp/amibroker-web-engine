@@ -298,6 +298,24 @@ const NUM = {
   '|': (a, b) => (Number.isNaN(a) || Number.isNaN(b) ? 0 : (Math.trunc(a) | Math.trunc(b))),
   and: (a, b) => (truthy(a) && truthy(b) ? 1 : 0), or: (a, b) => (truthy(a) || truthy(b) ? 1 : 0),
 };
+
+// Hot operators get their own loops (one function per operator and operand shape) so the engine can inline them instead of calling NUM[op] for every element.
+// The expressions are the same as in NUM above.
+const FAST_EXPR = {
+  '+': 'x + y', '-': 'x - y', '*': 'x * y',
+  '<': '(x !== x || y !== y ? NaN : fr(x) < fr(y) ? 1 : 0)', '>': '(x !== x || y !== y ? NaN : fr(x) > fr(y) ? 1 : 0)',
+  '<=': '(x !== x || y !== y ? NaN : fr(x) <= fr(y) ? 1 : 0)', '>=': '(x !== x || y !== y ? NaN : fr(x) >= fr(y) ? 1 : 0)',
+  '==': '(fr(x) === fr(y) ? 1 : 0)', '!=': '(fr(x) !== fr(y) && !(x !== x && y !== y) ? 1 : 0)',
+  and: '((x !== 0 && x === x) && (y !== 0 && y === y) ? 1 : 0)', or: '((x !== 0 && x === x) || (y !== 0 && y === y) ? 1 : 0)',
+};
+const FAST = {};
+for (const [op, ex] of Object.entries(FAST_EXPR)) {
+  FAST[op] = [
+    new Function('fr', 'a', 'b', 'n', 'out', `for (let i = 0; i < n; i++) { const x = a[i], y = b[i]; out[i] = ${ex}; }`),
+    new Function('fr', 'a', 'y', 'n', 'out', `for (let i = 0; i < n; i++) { const x = a[i]; out[i] = ${ex}; }`),
+    new Function('fr', 'x', 'b', 'n', 'out', `for (let i = 0; i < n; i++) { const y = b[i]; out[i] = ${ex}; }`),
+  ].map((f) => f.bind(null, Math.fround));
+}
 const fmtNum = (x, decimals) => (Number.isNaN(x) ? '-' : Number(x).toFixed(Math.max(0, Math.min(8, decimals))));
 const decimalsOf = (fmt) => { const f = Number(fmt); return Number.isFinite(f) ? Math.round((f % 1) * 10 + 1e-9) : 2; };
 
@@ -414,6 +432,8 @@ class Interp {
     if (!aa && !ba) return f(a, b);
     if (aa && ba && a.length !== b.length) this.badLength(a.length, b.length);
     const n = aa ? a.length : b.length, out = new Float64Array(n);     // arrays of a compressed time frame keep their own length
+    const fl = FAST[op];
+    if (fl) { if (aa && ba) fl[0](a, b, n, out); else if (aa) fl[1](a, b, n, out); else fl[2](a, b, n, out); return out; }
     if (aa && ba) for (let i = 0; i < n; i++) out[i] = f(a[i], b[i]);
     else if (aa) for (let i = 0; i < n; i++) out[i] = f(a[i], b);
     else for (let i = 0; i < n; i++) out[i] = f(a, b[i]);
