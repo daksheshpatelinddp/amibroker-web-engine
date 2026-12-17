@@ -199,7 +199,7 @@ export function openFormulaEditor(opts = {}) {
   function doCheck() {
     const bars = host.getBars();
     if (!bars || !bars.t || !bars.t.length) { showMessage('error', ['Load a chart first, then check the formula against it.']); return null; }
-    const res = aflEngine.run(ta.value, bars, { symbol: host.symbol(), formulaName: 'Formula', priceStyle: 'candle' });
+    const res = aflEngine.run(ta.value, bars, { symbol: host.symbol(), formulaName: 'Formula', priceStyle: 'candle', stockNum: 1, deadline: Date.now() + 4000 });
     result = res;
     if (res.errors.length) {
       const goto = res.errorLine > 0 ? el('button', 'mt-1 px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-slate-200', `Go to line ${res.errorLine}`) : null;

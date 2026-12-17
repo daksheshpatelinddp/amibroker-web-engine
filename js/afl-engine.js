@@ -430,7 +430,10 @@ class Interp {
     this.res.columns.forEach((cl) => { if (cl && !cl.text) chk(`Column "${cl.name}"`, cl.data); });
   }
 
-  tick() { if (++this.steps > MAX_STEPS) throw new AFLError('Error 13. Endless loop detected (execution limit exceeded)', this.line); }
+  tick() {
+    if (++this.steps > MAX_STEPS) throw new AFLError('Error 13. Endless loop detected (execution limit exceeded)', this.line);
+    if (this.opts.deadline && (this.steps & 1023) === 0 && Date.now() > this.opts.deadline) throw new AFLError('Check stopped: the formula takes too long to run here (it probably loops over many symbols). Use Tools > Analysis to run it on the whole watchlist.', this.line);
+  }
   fail(msg, line) { throw new AFLError(msg, line || this.line); }
 
   // ---- values
