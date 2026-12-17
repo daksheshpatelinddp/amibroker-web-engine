@@ -136,7 +136,7 @@ export function makeSession(loadBars, interval = 'D', padRef = () => '') {
     let b = null; try { b = await loadBars(sym, interval); } catch (e) { b = null; }
     if (b && b.t && b.t.length) {
       b = toFloat32Prices(b);
-      const ref = isIntraday(interval) ? null : await getRef();   // padding is done on the base bars, before they are compressed to weekly / monthly, as AmiBroker does
+      const ref = await getRef();   // padding is done on the base bars, before they are compressed to weekly / monthly, as AmiBroker does. Intraday bars are padded the same way (bar time stamps are the dates)
       if (ref) b = padToReference(b, toFloat32Prices(ref));
       b = isIntraday(interval) ? b : resampleArrays(b, interval);
     } else b = null;   // intraday bars are already built

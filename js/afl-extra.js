@@ -98,8 +98,32 @@ export function addExtras(F, E, H) {
   const dyn = new Map(), stat = STATIC_VARS;   // static variables live on (like in AmiBroker) from one symbol's run to the next, so a formula can prepare data for all symbols once
   F.varset = (a) => { dyn.set(String(a[0]).toLowerCase(), a[1]); return a[1]; };
   F.varget = (a) => { const k = String(a[0]).toLowerCase(); return dyn.has(k) ? dyn.get(k) : NaN; };
-  F.staticvarset = (a) => { stat.set(String(a[0]), a[1]); return 0; };
+  F.staticvarset = (a) => { const v = a[1]; stat.set(String(a[0]), E.owned && E.owned.has(v) ? Float64Array.from(v) : v); return 0; };   // an array the formula goes on editing is stored as a copy
+  /** StaticVarGenerateRanks( "rank", "values", topRanks, mode ): at every bar the static arrays "values"+symbol of all symbols are ranked (highest value = rank 1) into "rank"+"values"+symbol.
+   *  mode 1224 = standard competition (ties share the first rank), 1223 dense, 1234 in order of the symbols, 1334 modified competition. topRanks > 0 keeps only those ranks. Null values get no rank. */
+  F.staticvargenerateranks = (a) => {
+    const outP = String(a[0]), inP = String(a[1]), top = S(a[2], 0), mode = S(a[3], 1224);
+    const names = [...stat.keys()].filter((k) => k.startsWith(inP) && isArr(stat.get(k))).sort();
+    if (!names.length) return 0;
+    const arrs = names.map((k) => stat.get(k)), len = Math.max(...arrs.map((x) => x.length)), outs = names.map(() => newArr(len, NaN)), idx = [];
+    for (let i = 0; i < len; i++) {
+      idx.length = 0; for (let k = 0; k < arrs.length; k++) { const v = arrs[k][i]; if (Number.isFinite(v)) idx.push(k); }
+      idx.sort((p, q) => arrs[q][i] - arrs[p][i] || p - q);
+      let rank = 0, dense = 0;
+      for (let j = 0; j < idx.length; j++) {
+        const tie = j > 0 && arrs[idx[j]][i] === arrs[idx[j - 1]][i];
+        if (mode === 1234) rank = j + 1;
+        else if (mode === 1223) { if (!tie) dense++; rank = dense; }
+        else if (mode === 1334) { let e = j; while (e + 1 < idx.length && arrs[idx[e + 1]][i] === arrs[idx[j]][i]) e++; rank = e + 1; }
+        else if (!tie) rank = j + 1;
+        if (!(top > 0 && rank > top)) outs[idx[j]][i] = rank;
+      }
+    }
+    names.forEach((k, j) => stat.set(outP + k, outs[j]));
+    return 0;
+  };
   F.staticvarget = (a) => (stat.has(String(a[0])) ? stat.get(String(a[0])) : NaN);
+  F.isarray = (a) => (isArr(a[0]) ? 1 : 0);
   F.staticvarremove = (a) => { stat.delete(String(a[0])); return 0; };
   F.isempty = (a) => (a[0] === undefined || a[0] === '' || (typeof a[0] === 'number' && Number.isNaN(a[0])) ? 1 : 0);
 
