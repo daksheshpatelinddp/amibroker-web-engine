@@ -311,5 +311,16 @@ console.log('fused operator chains');
   const q = run('a = 1; b = 2; c = a + b * 3 - 1; d = "x" + "y"; e = Close > 1 AND 2 > 1; Buy = c == 6 AND e; Sell = 0;'); ok(q.buy && q.buy[0] === 1, 'scalar chains still work');
 }
 
+// ---------------------------------------------------------------- StaticVarGenerateRanks, IsArray, sbrAll
+console.log('ranks across static variables');
+{
+  run('SetBarsRequired(sbrAll, sbrAll); StaticVarSet("vA", 10 + 0 * C); StaticVarSet("vB", 30 + 0 * C); StaticVarSet("vC", 30 + 0 * C); StaticVarSet("vD", 5 + 0 * C); StaticVarGenerateRanks("rank", "v", 0, 1224);');
+  const g = (n) => run('r = StaticVarGet("rankv' + n + '"); Buy = r; Sell = IsArray(r);').buy[0];
+  ok(g('B') === 1 && g('C') === 1 && g('A') === 3 && g('D') === 4, 'standard competition ranks: ties share rank 1, next is 3');
+  run('StaticVarGenerateRanks("o", "v", 0, 1234);'); ok(run('Buy = StaticVarGet("ov" + "C"); Sell = 0;').buy[0] === 2, 'ordinal mode: the tie goes by symbol order');
+  run('StaticVarGenerateRanks("t", "v", 2, 1224);'); ok(Number.isNaN(run('Buy = StaticVarGet("tvA"); Sell = 0;').buy[0]), 'topRanks keeps only the best ranks');
+  ok(run('x = StaticVarGet("nothing_here"); Buy = IsArray(x); Sell = 0;').buy[0] === 0, 'IsArray of an unset variable is 0');
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
